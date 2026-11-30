@@ -265,7 +265,7 @@ def test_for_you_only_recommends_eligible_roles_above_model_threshold(api_client
     recommended, eligible_only, filtered = postings
     database.scalar.return_value = SimpleNamespace(candidate_id=uuid4(), parsed_resume_text="Analyst")
     database.scalars.side_effect = [postings, [], []]
-    monkeypatch.setattr(candidates, "_candidate_rule_result", lambda candidate, job: SimpleNamespace(passed=job is not filtered))
+    monkeypatch.setattr(candidates, "_candidate_rule_result", lambda candidate, job: SimpleNamespace(passed=job is not filtered, gaps=() if job is not filtered else ("Needs 3 years of experience; your profile says 1.",)))
     similarities = MagicMock(return_value=[0.9, 0.2])
     monkeypatch.setattr(candidates, "job_similarities", similarities)
     seen = {}
@@ -281,6 +281,11 @@ def test_for_you_only_recommends_eligible_roles_above_model_threshold(api_client
     assert len(payload["available_opportunities"]) == 3
     assert [entry["job_id"] for entry in payload["for_you"]] == [str(recommended.job_id)]
     assert payload["for_you"][0]["recommended"] is True
+    # Every card says whether the candidate can apply, and why not when they cannot.
+    cards = {entry["job_id"]: entry for entry in payload["available_opportunities"]}
+    assert cards[str(filtered.job_id)]["eligible"] is False
+    assert cards[str(filtered.job_id)]["eligibility_gaps"] == ["Needs 3 years of experience; your profile says 1."]
+    assert cards[str(recommended.job_id)]["eligible"] is True and cards[str(recommended.job_id)]["eligibility_gaps"] == []
     # One encode call covers every eligible role; rule-filtered roles never reach the encoder.
     similarities.assert_called_once_with("Analyst", ["Sample role 0", "Sample role 1"])
     assert seen == {recommended.job_id: 0.9, eligible_only.job_id: 0.2, filtered.job_id: None}
@@ -597,3 +602,32 @@ def test_recruiter_pipeline_is_recruiter_only(api_client, role):
     user.role = role
     assert client.get("/api/jobs/mine/pipeline").status_code == 403
     database.execute.assert_not_called()
+
+
+def test_applying_when_ineligible_says_which_requirements_are_not_met(api_client, monkeypatch):
+    client, database, user = api_client
+    user.role = UserRole.candidate
+    job = JobPosting(job_id=uuid4(), employer_id=uuid4(), title="DevOps Engineer", description="Run the platform", required_experience_years=6, status=JobStatus.open)
+    database.scalar.return_value = SimpleNamespace(candidate_id=uuid4())
+    database.get.return_value = job
+    gaps = ("Needs 6 years of experience; your profile says 5.", "Based in Nyeri; your profile says Nairobi.")
+    monkeypatch.setattr(candidates, "_candidate_rule_result", lambda candidate, posting: SimpleNamespace(passed=False, gaps=gaps))
+    monkeypatch.setattr(candidates, "_score_candidate", MagicMock(side_effect=AssertionError("An ineligible application must not be scored")))
+    response = client.post(f"/api/candidates/opportunities/{job.job_id}", json={"status": "applied"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "You can't apply to this role yet. Needs 6 years of experience; your profile says 5. Based in Nyeri; your profile says Nairobi."
+    database.commit.assert_not_called()
+
+
+def test_browsing_marks_roles_the_candidate_cannot_apply_to(api_client, monkeypatch):
+    client, database, user = api_client
+    user.role = UserRole.candidate
+    open_role = JobPosting(job_id=uuid4(), employer_id=uuid4(), title="DevOps Engineer", description="Run the platform", required_experience_years=6, status=JobStatus.open, required_skills=["Docker"], mandatory_certifications=[])
+    database.scalar.return_value = SimpleNamespace(candidate_id=uuid4())
+    database.execute.return_value.all.return_value = [(open_role, "Kilima Cloud", None)]
+    monkeypatch.setattr(candidates, "_candidate_rule_result", lambda candidate, job: SimpleNamespace(passed=False, gaps=("Needs 6 years of experience; your profile says 5.",)))
+    monkeypatch.setattr(candidates, "_score_candidate", MagicMock(side_effect=AssertionError("Browsing must not score")))
+    [card] = client.get("/api/candidates/opportunities").json()
+    assert card["eligible"] is False
+    assert card["eligibility_gaps"] == ["Needs 6 years of experience; your profile says 5."]
+    database.commit.assert_not_called()

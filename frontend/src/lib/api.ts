@@ -190,6 +190,10 @@ export type Opportunity = {
   match_score: number;
   recommended?: boolean;
   status?: "saved" | "applied" | "viewed";
+  /** Whether the profile meets the role's requirements; null when not checked. */
+  eligible?: boolean | null;
+  /** What is missing, in plain words, when the profile does not meet them. */
+  eligibility_gaps?: string[];
 };
 
 export type CandidateDashboard = {
