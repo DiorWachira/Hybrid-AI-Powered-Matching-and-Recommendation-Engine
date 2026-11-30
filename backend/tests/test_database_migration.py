@@ -361,6 +361,12 @@ def test_authenticated_application_and_match_workflow(migrated_database, monkeyp
             initial_results = client.get(f"/api/matches/jobs/{job_id}", headers=recruiter_headers)
             assert initial_results.status_code == 200
             assert initial_results.json()["evaluated_at"] is None
+            # The posting now requires work authorization. The eligibility rules run for real (only scoring is stubbed),
+            # so the candidate is refused until they confirm it, and the refusal names the requirement.
+            refused = client.post(f"/api/candidates/opportunities/{job_id}", json={"status": "applied"}, headers=candidate_headers)
+            assert refused.status_code == 409
+            assert refused.json()["detail"] == "You can't apply to this role yet. Needs confirmed work authorization; your profile does not confirm it."
+            assert client.put("/api/candidates/me", json={"full_name": "Test Candidate", "work_authorized": True}, headers=candidate_headers).status_code == 200
             for _ in range(2):
                 assert client.post(f"/api/candidates/opportunities/{job_id}", json={"status": "applied"}, headers=candidate_headers).status_code == 200
             candidate_score.reset_mock()

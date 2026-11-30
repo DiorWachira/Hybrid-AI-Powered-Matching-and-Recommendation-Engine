@@ -135,6 +135,11 @@ button, a { transition: background-color .18s, color .18s, border-color .18s; }
 .skill-tags span { font-size: 10px; color: #c7d1bf; border: 1px solid #3e493c; padding: 4px 7px; border-radius: 4px; }
 .job-card-bottom { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-top: 18px; margin-top: auto; border-top: 1px solid var(--line); }
 .job-card-bottom > span { font: 10px var(--font-mono); color: var(--copper); }
+/* Why the candidate cannot register interest yet: guidance, not an error, so copper rather than the failure red. */
+.eligibility-gaps { display: grid; justify-items: start; gap: 6px; margin-bottom: 18px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--copper); border-radius: 3px; font-size: 12px; line-height: 1.5; }
+.eligibility-gaps p { display: flex; align-items: center; gap: 6px; color: var(--copper); font-weight: 600; }
+.eligibility-gaps ul { display: grid; gap: 3px; padding-left: 16px; color: #c4cdbf; list-style: disc; }
+.eligibility-gaps .text-button { min-height: 32px; }
 .empty-state { display: grid; justify-items: center; text-align: center; gap: 12px; padding: 60px 24px; border-block: 1px solid var(--line); margin-top: 24px; }
 .empty-state svg { color: var(--accent); }
 .empty-state h2 { font-size: 20px; }

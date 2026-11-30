@@ -325,6 +325,9 @@ class OpportunityResponse(BaseModel):
     match_score: float
     recommended: bool = False
     status: OpportunityStatus | None
+    # Whether the candidate's profile meets the role's requirements, and in plain words what is missing when not.
+    eligible: bool | None = None
+    eligibility_gaps: list[str] = Field(default_factory=list)
 
 
 class BrowsedOpportunityResponse(OpportunityResponse):

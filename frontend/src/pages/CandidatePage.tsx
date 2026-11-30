@@ -163,7 +163,7 @@ export function CandidatePage() {
         }}><Icon size={15} />{label}</button>)}
       </div>
       <div id="candidate-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-        {tab === "all" || tab === "history" ? <CandidateBrowser key={tab} activity={tab === "history"} revision={reload} onChanged={() => setReload((value) => value + 1)} /> : tab === "profile" ? <CandidateProfile onSaved={() => setReload((value) => value + 1)} onDirtyChange={setProfileDirty} /> : tab === "applications" ? <CandidateApplications /> : tab === "resume" ? <section className="resume-section">
+        {tab === "all" || tab === "history" ? <CandidateBrowser key={tab} activity={tab === "history"} revision={reload} onChanged={() => setReload((value) => value + 1)} onEditProfile={() => setTab("profile")} /> : tab === "profile" ? <CandidateProfile onSaved={() => setReload((value) => value + 1)} onDirtyChange={setProfileDirty} /> : tab === "applications" ? <CandidateApplications /> : tab === "resume" ? <section className="resume-section">
           <h2 className="section-heading"><FileText size={19} />Your experience, in one place</h2>
           <input ref={input} type="file" accept=".pdf,.docx" aria-label="Select resume file" className="sr-only" disabled={uploading} onChange={(event) => selectFile(event.target.files?.[0])} />
           <button type="button" disabled={uploading} className="upload-zone" onClick={() => input.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (!uploading) selectFile(event.dataTransfer.files[0]); }}><UploadCloud size={32} /><strong>{file ? file.name : "Choose or drop your resume"}</strong><span>PDF or DOCX / up to 10 MB</span></button>
@@ -174,7 +174,7 @@ export function CandidatePage() {
           {error && <div className="notice error" role="alert"><CircleAlert size={18} /><span>{error}</span><button className="secondary-button" onClick={() => setReload((value) => value + 1)}><RefreshCw size={14} />Retry</button></div>}
           {loading ? <div className="opportunity-grid" role="status" aria-busy="true" aria-label="Loading opportunities">{[1, 2, 3, 4].map((key) => <div key={key} className="skeleton" />)}</div> : <>
             <p className="results-meta">{visible.length} {visible.length === 1 ? "opportunity" : "opportunities"}{tab === "for-you" ? " / ordered by your match score" : ""}</p>
-            {visible.length ? <div className="opportunity-grid">{visible.map((job, index) => <OpportunityCard key={job.job_id} opportunity={job} rank={sort === "match" && !query ? index + 1 : undefined} onAction={updateOpportunity} onRemove={removeSaved} busy={busyId !== null} />)}</div> : !error && <div className="empty-state"><BriefcaseBusiness size={30} /><h2>{query ? "No matching opportunities" : tab === "for-you" ? "No strong matches yet" : "No opportunities yet"}</h2><p>{query ? "Try another role, location or skill." : tab === "for-you" ? "We only recommend roles where you meet every requirement and your profile is a strong fit. Browse all roles, or add skills and experience to your profile." : "New opportunities will appear as employers publish roles."}</p></div>}
+            {visible.length ? <div className="opportunity-grid">{visible.map((job, index) => <OpportunityCard key={job.job_id} opportunity={job} rank={sort === "match" && !query ? index + 1 : undefined} onAction={updateOpportunity} onRemove={removeSaved} onEditProfile={() => setTab("profile")} busy={busyId !== null} />)}</div> : !error && <div className="empty-state"><BriefcaseBusiness size={30} /><h2>{query ? "No matching opportunities" : tab === "for-you" ? "No strong matches yet" : "No opportunities yet"}</h2><p>{query ? "Try another role, location or skill." : tab === "for-you" ? "We only recommend roles where you meet every requirement and your profile is a strong fit. Browse all roles, or add skills and experience to your profile." : "New opportunities will appear as employers publish roles."}</p></div>}
           </>}
         </>}
       </div>
@@ -184,7 +184,7 @@ export function CandidatePage() {
 
 const initialFilters = { query: "", location: "", minimum_salary: "", maximum_experience: "", activity: "all", sort: "latest" };
 
-function CandidateBrowser({ activity, revision, onChanged }: { activity: boolean; revision: number; onChanged: () => void }) {
+function CandidateBrowser({ activity, revision, onChanged, onEditProfile }: { activity: boolean; revision: number; onChanged: () => void; onEditProfile: () => void }) {
   const [draft, setDraft] = useState(initialFilters);
   const [filters, setFilters] = useState(initialFilters);
   const [offset, setOffset] = useState(0);
@@ -233,16 +233,19 @@ function CandidateBrowser({ activity, revision, onChanged }: { activity: boolean
     </form>
     <div className="page-heading"><h2 className="section-heading">{activity ? "My activity" : "Open opportunities"}</h2><button className="icon-button" title="Refresh opportunities" aria-label="Refresh opportunities" disabled={loading || busy} onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={17} /></button></div>
     {error && <p className="notice error" role="alert">{error}</p>}{notice && <p className="notice" role="status">{notice}</p>}
-    {loading ? <p role="status">Loading opportunities...</p> : items.length ? <div className="opportunity-grid">{items.slice(0, PAGE_SIZE).map((job) => <OpportunityCard key={job.job_id} opportunity={job} onAction={(jobId, status) => void action(jobId, status)} onRemove={(jobId) => void action(jobId, "remove")} busy={busy} />)}</div> : <p role="status">{error ? "Opportunities unavailable" : "No matching opportunities"}</p>}
+    {loading ? <p role="status">Loading opportunities...</p> : items.length ? <div className="opportunity-grid">{items.slice(0, PAGE_SIZE).map((job) => <OpportunityCard key={job.job_id} opportunity={job} onAction={(jobId, status) => void action(jobId, status)} onRemove={(jobId) => void action(jobId, "remove")} onEditProfile={onEditProfile} busy={busy} />)}</div> : <p role="status">{error ? "Opportunities unavailable" : "No matching opportunities"}</p>}
     <ListPagination label="opportunities" offset={offset} hasNext={items.length > PAGE_SIZE} disabled={loading || busy} onChange={setOffset} />
   </section>;
 }
 
-function OpportunityCard({ opportunity, rank, onAction, onRemove, busy }: { opportunity: Opportunity | BrowsedOpportunity; rank?: number; onAction: (id: string, status: "saved" | "applied") => void; onRemove: (id: string) => void; busy: boolean }) {
+function OpportunityCard({ opportunity, rank, onAction, onRemove, onEditProfile, busy }: { opportunity: Opportunity | BrowsedOpportunity; rank?: number; onAction: (id: string, status: "saved" | "applied") => void; onRemove: (id: string) => void; onEditProfile: () => void; busy: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const applied = opportunity.status === "applied";
   const saved = opportunity.status === "saved";
   const closed = "job_status" in opportunity && opportunity.job_status === "closed";
+  // Say why before the candidate tries, rather than refusing after they click. Skills never decide this; the role's requirements do.
+  const blocked = opportunity.eligible === false && !applied && !closed;
+  const gapsId = `gaps-${opportunity.job_id}`;
   return <article className="job-card" style={{ animationDelay: `${Math.min(rank ?? 0, 5) * 50}ms` } as CSSProperties}>
     <div className="job-card-top"><div className="company-mark" aria-hidden="true">{opportunity.company_name.slice(0, 2).toUpperCase()}</div>{opportunity.match_score != null && <div className="match-badge"><strong>{percentage(opportunity.match_score)}%</strong><span>Match score</span></div>}{closed && <span className="company-name">Posting closed</span>}</div>
     <h3>{opportunity.title}</h3><p className="company-name">{opportunity.company_name}</p>
@@ -250,8 +253,9 @@ function OpportunityCard({ opportunity, rank, onAction, onRemove, busy }: { oppo
     <p className="job-description" style={expanded ? { display: "block" } : undefined}>{opportunity.description}</p>
     <div className="skill-tags">{(expanded ? opportunity.required_skills : opportunity.required_skills.slice(0, 4)).map((skill) => <span key={skill}>{skill}</span>)}</div>
     {expanded && <div className="company-name">Certifications: {opportunity.mandatory_certifications.join(", ") || "None specified"}</div>}
+    {blocked && <div className="eligibility-gaps"><p><CircleAlert size={14} aria-hidden="true" />Not eligible yet</p><ul id={gapsId}>{(opportunity.eligibility_gaps ?? []).map((gap) => <li key={gap}>{gap}</li>)}</ul><button type="button" className="text-button" onClick={onEditProfile}>Profile out of date? Update it<ArrowUpRight size={13} /></button></div>}
     <button className="text-button mb-4" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Less detail" : "View role"}<ArrowUpRight size={14} /></button>
-    <div className="job-card-bottom"><span>{opportunity.salary_range_max != null ? `Up to KES ${Number(opportunity.salary_range_max).toLocaleString()}` : "Salary not disclosed"}</span><div className="flex gap-2"><button className="icon-button" title={applied ? "Interest already registered" : saved ? "Remove saved opportunity" : "Save opportunity"} aria-label={saved ? `Remove saved ${opportunity.title}` : `Save ${opportunity.title}`} disabled={busy || applied} onClick={() => saved ? onRemove(opportunity.job_id) : onAction(opportunity.job_id, "saved")}><Bookmark size={16} fill={saved ? "currentColor" : "none"} /></button><button className="secondary-button" disabled={busy || applied || closed} onClick={() => onAction(opportunity.job_id, "applied")}>{applied ? <Check size={14} /> : <ArrowUpRight size={14} />}{applied ? "Interest sent" : closed ? "Closed" : "Register interest"}</button></div></div>
+    <div className="job-card-bottom"><span>{opportunity.salary_range_max != null ? `Up to KES ${Number(opportunity.salary_range_max).toLocaleString()}` : "Salary not disclosed"}</span><div className="flex gap-2"><button className="icon-button" title={applied ? "Interest already registered" : saved ? "Remove saved opportunity" : "Save opportunity"} aria-label={saved ? `Remove saved ${opportunity.title}` : `Save ${opportunity.title}`} disabled={busy || applied} onClick={() => saved ? onRemove(opportunity.job_id) : onAction(opportunity.job_id, "saved")}><Bookmark size={16} fill={saved ? "currentColor" : "none"} /></button><button className="secondary-button" disabled={busy || applied || closed || blocked} aria-describedby={blocked ? gapsId : undefined} onClick={() => onAction(opportunity.job_id, "applied")}>{applied ? <Check size={14} /> : <ArrowUpRight size={14} />}{applied ? "Interest sent" : closed ? "Closed" : blocked ? "Not eligible yet" : "Register interest"}</button></div></div>
     {rank && <span className="company-name mt-3">{String(rank).padStart(2, "0")} / In your recommendations</span>}
   </article>;
 }

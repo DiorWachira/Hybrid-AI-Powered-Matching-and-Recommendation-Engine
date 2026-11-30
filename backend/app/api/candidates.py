@@ -22,6 +22,7 @@ from app.db.postgres import get_db
 from app.schemas import ApplicationResponse, BrowsedOpportunityResponse, CandidateApplicationResponse, CandidateDashboardResponse, CandidateProfileResponse, CandidateProfileUpdate, OpportunityActionRequest, OpportunityResponse
 from app.api.matches import _candidate_rule_result, _score_candidate
 from app.core.hybrid_matcher import job_similarities
+from app.core.rule_filter import RuleFilterResult
 from app.core.skill_vocabulary import detect_skills
 from app.core.text_preprocessing import anonymize_resume_text
 
@@ -127,7 +128,7 @@ def _experience_years_from_text(text: str, current_year: int) -> int | None:
 OPEN_JOB_SCAN_LIMIT = 500
 
 
-def _opportunity(job: JobPosting, score: float, status_value: OpportunityStatus | None, company_name: str, recommended: bool = False) -> OpportunityResponse:
+def _opportunity(job: JobPosting, score: float, status_value: OpportunityStatus | None, company_name: str, recommended: bool = False, rule: RuleFilterResult | None = None) -> OpportunityResponse:
     return OpportunityResponse(
         job_id=job.job_id,
         title=job.title,
@@ -141,6 +142,8 @@ def _opportunity(job: JobPosting, score: float, status_value: OpportunityStatus 
         match_score=round(score, 4),
         recommended=recommended,
         status=status_value,
+        eligible=rule.passed if rule else None,
+        eligibility_gaps=list(rule.gaps) if rule else [],
     )
 
 
@@ -221,20 +224,21 @@ def candidate_dashboard(
     jobs = list(db.scalars(select(JobPosting).where(JobPosting.status == JobStatus.open).order_by(JobPosting.posted_at.desc()).limit(OPEN_JOB_SCAN_LIMIT)))
     employer_names = {employer.employer_id: employer.company_name for employer in db.scalars(select(Employer))}
     activity = {item.job_id: item for item in db.scalars(select(CandidateOpportunity).options(selectinload(CandidateOpportunity.job)).where(CandidateOpportunity.candidate_id == candidate.candidate_id))}
-    eligible_jobs = [job for job in jobs if _candidate_rule_result(candidate, job).passed]
+    rules = {job.job_id: _candidate_rule_result(candidate, job) for job in jobs}
+    eligible_jobs = [job for job in jobs if rules[job.job_id].passed]
     similarities = dict(zip((job.job_id for job in eligible_jobs), job_similarities(candidate.parsed_resume_text or "", [job.description for job in eligible_jobs])))
     scored = []
     recommended = []
     for job in jobs:
         result = _score_candidate(candidate, job, similarities.get(job.job_id))
-        scored.append(_opportunity(job, result.final_score, activity.get(job.job_id).status if job.job_id in activity else None, employer_names.get(job.employer_id, "Workforce employer"), bool(result.recommended)))
+        scored.append(_opportunity(job, result.final_score, activity.get(job.job_id).status if job.job_id in activity else None, employer_names.get(job.employer_id, "Workforce employer"), bool(result.recommended), rules[job.job_id]))
         if result.recommended:
             recommended.append(scored[-1])
     scores_by_job = {entry.job_id: entry.match_score for entry in scored}
     history = []
     for item in sorted(activity.values(), key=lambda value: value.updated_at, reverse=True):
         if item.job.status == JobStatus.closed or item.status in {OpportunityStatus.saved, OpportunityStatus.applied}:
-            history.append(_opportunity(item.job, scores_by_job.get(item.job_id, 0.0), item.status, employer_names.get(item.job.employer_id, "Workforce employer")))
+            history.append(_opportunity(item.job, scores_by_job.get(item.job_id, 0.0), item.status, employer_names.get(item.job.employer_id, "Workforce employer"), rule=rules.get(item.job_id)))
     return CandidateDashboardResponse(
         available_opportunities=scored[:20],
         open_role_count=len(jobs),
@@ -277,7 +281,9 @@ def browse_opportunities(
         statement = statement.where(JobPosting.required_experience_years <= maximum_experience)
     ordering = JobPosting.title.asc() if sort == "title" else JobPosting.salary_range_max.desc().nulls_last() if sort == "salary" else CandidateOpportunity.updated_at.desc() if activity else JobPosting.posted_at.desc()
     rows = db.execute(statement.order_by(ordering, JobPosting.job_id).offset(offset).limit(limit)).all()
-    return [BrowsedOpportunityResponse(job_id=job.job_id, title=job.title, company_name=company, description=job.description, location=job.location, salary_range_max=job.salary_range_max, required_experience_years=job.required_experience_years, required_skills=job.required_skills or [], mandatory_certifications=job.mandatory_certifications or [], status=activity_status, job_status=job.status) for job, company, activity_status in rows]
+    # The rules are cheap, unlike scoring, so every card can say up front whether the candidate can apply.
+    rules = {job.job_id: _candidate_rule_result(candidate, job) for job, _, _ in rows}
+    return [BrowsedOpportunityResponse(job_id=job.job_id, title=job.title, company_name=company, description=job.description, location=job.location, salary_range_max=job.salary_range_max, required_experience_years=job.required_experience_years, required_skills=job.required_skills or [], mandatory_certifications=job.mandatory_certifications or [], status=activity_status, job_status=job.status, eligible=rules[job.job_id].passed, eligibility_gaps=list(rules[job.job_id].gaps)) for job, company, activity_status in rows]
 
 
 @router.delete("/opportunities/{job_id}")
@@ -305,10 +311,12 @@ def update_opportunity_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Candidate or job not found")
     if payload.status == OpportunityStatus.applied and job.status != JobStatus.open:
         raise HTTPException(status_code=409, detail="This job is closed")
+    rule = _candidate_rule_result(candidate, job)
+    if payload.status == OpportunityStatus.applied and not rule.passed:
+        # Name every unmet requirement, so the candidate knows what to change rather than meeting a bare refusal.
+        raise HTTPException(status_code=409, detail=" ".join(("You can't apply to this role yet.", *rule.gaps)))
     result = _score_candidate(candidate, job)
     if payload.status == OpportunityStatus.applied:
-        if not result.hard_rule_passed:
-            raise HTTPException(status_code=409, detail="Job eligibility requirements are not met")
         # A withdrawn application is resubmitted from scratch; any other existing application is left untouched.
         statement = insert(JobApplication).values(candidate_id=candidate.candidate_id, job_id=job.job_id)
         application_id = db.scalar(statement.on_conflict_do_update(constraint="uq_application_candidate_job", set_={"status": "submitted", "created_at": func.now()}, where=JobApplication.status == "withdrawn").returning(JobApplication.application_id))
@@ -317,4 +325,4 @@ def update_opportunity_status(
     db.execute(insert(CandidateOpportunity).values(candidate_id=candidate.candidate_id, job_id=job.job_id, status=payload.status).on_conflict_do_update(constraint="uq_candidate_opportunity", set_={"status": payload.status}))
     db.commit()
     employer = db.get(Employer, job.employer_id)
-    return _opportunity(job, result.final_score, payload.status, employer.company_name if employer else "Workforce employer")
+    return _opportunity(job, result.final_score, payload.status, employer.company_name if employer else "Workforce employer", rule=rule)
