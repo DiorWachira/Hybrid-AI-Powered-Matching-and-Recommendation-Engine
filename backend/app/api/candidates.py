@@ -17,9 +17,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.dependencies import require_roles
-from app.db.models import AuditEvent, Candidate, CandidateOpportunity, Employer, JobApplication, JobPosting, JobStatus, OpportunityStatus, User, UserRole
+from app.api.employment import endings_for, record_end, remove_end
+from app.db.models import AuditEvent, Candidate, CandidateOpportunity, Employer, EmploymentEnding, JobApplication, JobPosting, JobStatus, OpportunityStatus, User, UserRole
 from app.db.postgres import get_db
-from app.schemas import ApplicationResponse, BrowsedOpportunityResponse, CandidateApplicationResponse, CandidateDashboardResponse, CandidateProfileResponse, CandidateProfileUpdate, OpportunityActionRequest, OpportunityResponse
+from app.schemas import ApplicationResponse, BrowsedOpportunityResponse, CandidateApplicationResponse, CandidateDashboardResponse, CandidateProfileResponse, CandidateProfileUpdate, EmploymentEnd, EmploymentEndRequest, OpportunityActionRequest, OpportunityResponse
 from app.api.matches import _candidate_rule_result, _score_candidate
 from app.core.hybrid_matcher import job_similarities
 from app.core.skill_vocabulary import detect_skills
@@ -32,13 +33,14 @@ MAX_RESUME_BYTES = 10 * 1024 * 1024
 @router.get("/me/applications", response_model=list[CandidateApplicationResponse])
 def candidate_applications(offset: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=100), user: User = Depends(require_roles(UserRole.candidate)), db: Session = Depends(get_db)):
     rows = db.execute(select(JobApplication, JobPosting, Employer.company_name).join(Candidate, JobApplication.candidate_id == Candidate.candidate_id).join(JobPosting, JobPosting.job_id == JobApplication.job_id).join(Employer, Employer.employer_id == JobPosting.employer_id).where(Candidate.user_id == user.user_id).order_by(JobApplication.created_at.desc(), JobApplication.application_id).offset(offset).limit(limit)).all()
-    return [CandidateApplicationResponse(**ApplicationResponse.model_validate(application).model_dump(), job_title=job.title, company_name=company, job_location=job.location, job_status=job.status.value) for application, job, company in rows]
+    endings = endings_for(db, (application.application_id for application, _, _ in rows if application.status == "hired"))
+    return [CandidateApplicationResponse(**ApplicationResponse.model_validate(application).model_dump(), job_title=job.title, company_name=company, job_location=job.location, job_status=job.status.value, employment_end=endings.get(application.application_id)) for application, job, company in rows]
 
 
 @router.get("/me/employment", response_model=list[CandidateApplicationResponse])
 def candidate_employment(user: User = Depends(require_roles(UserRole.candidate)), db: Session = Depends(get_db)):
-    """Roles the candidate has been hired into, newest first, for the dashboard's employed badge."""
-    rows = db.execute(select(JobApplication, JobPosting, Employer.company_name).join(Candidate, JobApplication.candidate_id == Candidate.candidate_id).join(JobPosting, JobPosting.job_id == JobApplication.job_id).join(Employer, Employer.employer_id == JobPosting.employer_id).where(Candidate.user_id == user.user_id, JobApplication.status == "hired").order_by(JobApplication.updated_at.desc(), JobApplication.application_id)).all()
+    """Roles the candidate holds now (hired and not since left), newest first, for the dashboard's employed badge."""
+    rows = db.execute(select(JobApplication, JobPosting, Employer.company_name).join(Candidate, JobApplication.candidate_id == Candidate.candidate_id).join(JobPosting, JobPosting.job_id == JobApplication.job_id).join(Employer, Employer.employer_id == JobPosting.employer_id).outerjoin(EmploymentEnding, EmploymentEnding.application_id == JobApplication.application_id).where(Candidate.user_id == user.user_id, JobApplication.status == "hired", EmploymentEnding.application_id.is_(None)).order_by(JobApplication.updated_at.desc(), JobApplication.application_id)).all()
     return [CandidateApplicationResponse(**ApplicationResponse.model_validate(application).model_dump(), job_title=job.title, company_name=company, job_location=job.location, job_status=job.status.value) for application, job, company in rows]
 
 
@@ -57,6 +59,23 @@ def withdraw_application(application_id: UUID, user: User = Depends(require_role
     db.commit()
     db.refresh(application)
     return application
+
+
+def _own_application(db: Session, user: User, application_id: UUID) -> JobApplication | None:
+    """The candidate's own application, locked so a departure cannot be recorded twice at once."""
+    return db.scalar(select(JobApplication).join(Candidate, JobApplication.candidate_id == Candidate.candidate_id).where(JobApplication.application_id == application_id, Candidate.user_id == user.user_id).with_for_update(of=JobApplication))
+
+
+@router.post("/me/applications/{application_id}/employment-end", response_model=EmploymentEnd)
+def end_my_employment(application_id: UUID, payload: EmploymentEndRequest, user: User = Depends(require_roles(UserRole.candidate)), db: Session = Depends(get_db)):
+    """The candidate records that a job has ended, because they resigned or were let go."""
+    return record_end(db, _own_application(db, user, application_id), payload, "candidate", user.user_id)
+
+
+@router.delete("/me/applications/{application_id}/employment-end")
+def undo_my_employment_end(application_id: UUID, user: User = Depends(require_roles(UserRole.candidate)), db: Session = Depends(get_db)) -> dict[str, bool]:
+    """Take back a departure the candidate recorded by mistake."""
+    return remove_end(db, _own_application(db, user, application_id), "candidate", user.user_id)
 
 
 def _extract_text(filename: str, content: bytes) -> str:

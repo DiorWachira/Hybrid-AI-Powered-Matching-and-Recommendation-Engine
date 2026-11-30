@@ -224,6 +224,21 @@ class ApplicationStatusUpdate(BaseModel):
     override_reason: str | None = Field(default=None, max_length=500)
 
 
+class EmploymentEndRequest(BaseModel):
+    reason: Literal["resigned", "dismissed"]
+    last_day: date
+
+
+class EmploymentEnd(BaseModel):
+    """How and when a hire ended, and which side recorded it."""
+    model_config = ConfigDict(from_attributes=True)
+
+    reason: Literal["resigned", "dismissed"]
+    last_day: date
+    recorded_by: Literal["candidate", "recruiter"]
+    created_at: datetime
+
+
 class ApplicationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -246,6 +261,7 @@ class ApplicantResponse(ApplicationResponse):
     hard_rule_passed: bool | None = None
     rule_reasons: list[str] = Field(default_factory=list)
     recommended: bool | None = None
+    employment_end: EmploymentEnd | None = None
 
 
 class CandidateApplicationResponse(ApplicationResponse):
@@ -253,6 +269,8 @@ class CandidateApplicationResponse(ApplicationResponse):
     company_name: str
     job_location: str | None
     job_status: str
+    # Set when a hire has since ended.
+    employment_end: EmploymentEnd | None = None
 
 
 class StoredMatchResponse(BaseModel):
@@ -476,6 +494,7 @@ class HiringApplicant(BaseModel):
     recommended: bool | None
     updated_at: datetime
     rule_reasons: list[str] = Field(default_factory=list)
+    employment_end: EmploymentEnd | None = None
 
 
 class HiringSimulationInfo(BaseModel):
@@ -527,6 +546,7 @@ class FilledRoleHire(BaseModel):
     hired_at: datetime
     days_to_fill: int | None
     simulated: bool
+    employment_end: EmploymentEnd | None = None
 
 
 class FilledRole(BaseModel):

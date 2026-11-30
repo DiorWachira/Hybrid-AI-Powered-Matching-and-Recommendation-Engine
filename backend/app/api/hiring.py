@@ -7,17 +7,28 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_roles
+from app.api.employment import endings_for, record_end, remove_end
 from app.api.jobs import APPLICATION_TRANSITIONS, _owned_job, override_checks, require_override_reason
 from app.api.matches import latest_scores
 from app.core.hiring_plan import ACTIVE_STATUSES, RankedApplicant, plan_simulation
 from app.core.hybrid_matcher import _artifact
 from app.core.overrides import audit_details
 from app.core.rate_limit import limiter
-from app.db.models import AuditEvent, Candidate, Employer, HiringSimulation, JobApplication, JobPosting, JobStatus, User, UserRole
+from app.db.models import AuditEvent, Candidate, Employer, EmploymentEnding, HiringSimulation, JobApplication, JobPosting, JobStatus, User, UserRole
 from app.db.postgres import get_db
-from app.schemas import BulkApplicationUpdate, FilledRole, FilledRoleHire, HiringApplicant, HiringCompleteRequest, HiringFlowResponse, HiringSimulationInfo, HiringSimulationRequest, HiringSimulationResponse, HiringSimulationStep
+from app.schemas import BulkApplicationUpdate, EmploymentEnd, EmploymentEndRequest, FilledRole, FilledRoleHire, HiringApplicant, HiringCompleteRequest, HiringFlowResponse, HiringSimulationInfo, HiringSimulationRequest, HiringSimulationResponse, HiringSimulationStep
 
 router = APIRouter(prefix="/jobs", tags=["hiring"])
+
+
+def _current_hire(db: Session, job_id: UUID) -> UUID | None:
+    """Someone hired for this job who has not since left."""
+    return db.scalar(
+        select(JobApplication.application_id)
+        .outerjoin(EmploymentEnding, EmploymentEnding.application_id == JobApplication.application_id)
+        .where(JobApplication.job_id == job_id, JobApplication.status == "hired", EmploymentEnding.application_id.is_(None))
+        .limit(1)
+    )
 
 
 def _simulation_info(db: Session, simulation: HiringSimulation | None) -> HiringSimulationInfo | None:
@@ -36,6 +47,7 @@ def _flow(db: Session, job: JobPosting) -> HiringFlowResponse:
         .join(Candidate, Candidate.candidate_id == JobApplication.candidate_id)
         .where(JobApplication.job_id == job.job_id)
     ).all()
+    endings = endings_for(db, (application.application_id for application, *_ in rows if application.status == "hired"))
     applicants = []
     for application, name, location, years in rows:
         match = scores.get(application.candidate_id)
@@ -47,6 +59,7 @@ def _flow(db: Session, job: JobPosting) -> HiringFlowResponse:
             recommended=bool(match.hard_rule_passed and (score or 0) >= threshold) if match else None,
             updated_at=application.updated_at,
             rule_reasons=list((match.skill_gap_breakdown or {}).get("rule_reasons") or []) if match else [],
+            employment_end=endings.get(application.application_id),
         ))
     applicants.sort(key=lambda item: (item.final_score is None, -(item.final_score or 0), str(item.application_id)))
     return HiringFlowResponse(
@@ -66,6 +79,7 @@ def filled_roles(user: User = Depends(require_roles(UserRole.recruiter)), db: Se
         .order_by(JobApplication.updated_at.desc(), JobApplication.application_id)
     ).all()
     roles: dict[UUID, FilledRole] = {}
+    endings = endings_for(db, (application.application_id for _, application, _ in rows))
     for job, application, name in rows:
         if job.job_id not in roles:
             applicants = db.scalar(select(func.count()).select_from(JobApplication).where(JobApplication.job_id == job.job_id)) or 0
@@ -77,6 +91,7 @@ def filled_roles(user: User = Depends(require_roles(UserRole.recruiter)), db: Se
         roles[job.job_id].hires.append(FilledRoleHire(
             application_id=application.application_id, candidate_name=name, final_score=match.final_weighted_score if match else None,
             hired_at=application.updated_at, days_to_fill=max(0, (application.updated_at - job.posted_at).days) if job.posted_at else None, simulated=simulated,
+            employment_end=endings.get(application.application_id),
         ))
     return list(roles.values())
 
@@ -111,7 +126,7 @@ def advance_applications(job_id: UUID, payload: BulkApplicationUpdate, user: Use
 def complete_hiring(job_id: UUID, payload: HiringCompleteRequest, user: User = Depends(require_roles(UserRole.recruiter)), db: Session = Depends(get_db)):
     """After a hire: release everyone still waiting and, if asked, close the posting."""
     job = _owned_job(db, user, job_id)
-    if not db.scalar(select(JobApplication.application_id).where(JobApplication.job_id == job_id, JobApplication.status == "hired").limit(1)):
+    if not _current_hire(db, job_id):
         raise HTTPException(status_code=409, detail="Hire someone before completing this role")
     waiting = list(db.scalars(select(JobApplication).where(JobApplication.job_id == job_id, JobApplication.status.in_(ACTIVE_STATUSES)).with_for_update()))
     now = datetime.now(UTC)
@@ -135,7 +150,7 @@ def simulate_hiring(request: Request, job_id: UUID, payload: HiringSimulationReq
         raise HTTPException(status_code=409, detail="Reopen this posting before simulating")
     if db.get(HiringSimulation, job_id) is not None:
         raise HTTPException(status_code=409, detail="This role already has a simulated hire. Undo it to run again")
-    if db.scalar(select(JobApplication.application_id).where(JobApplication.job_id == job_id, JobApplication.status == "hired").limit(1)):
+    if _current_hire(db, job_id):
         raise HTTPException(status_code=409, detail="This role already has a hire")
     evaluated_at, scores = latest_scores(db, job_id)
     if evaluated_at is None:
@@ -205,3 +220,21 @@ def undo_simulation(job_id: UUID, user: User = Depends(require_roles(UserRole.re
     db.add(AuditEvent(actor_user_id=user.user_id, action="job.hiring_simulation_undone", resource_type="job", resource_id=job_id))
     db.commit()
     return _flow(db, job)
+
+
+def _job_application(db: Session, user: User, job_id: UUID, application_id: UUID) -> JobApplication | None:
+    """An application on the recruiter's own job, locked so a departure cannot be recorded twice at once."""
+    _owned_job(db, user, job_id)
+    return db.scalar(select(JobApplication).where(JobApplication.application_id == application_id, JobApplication.job_id == job_id).with_for_update())
+
+
+@router.post("/{job_id}/applications/{application_id}/employment-end", response_model=EmploymentEnd)
+def end_employment(job_id: UUID, application_id: UUID, payload: EmploymentEndRequest, user: User = Depends(require_roles(UserRole.recruiter)), db: Session = Depends(get_db)):
+    """The employer records that a hire has ended, because the person resigned or was let go."""
+    return record_end(db, _job_application(db, user, job_id, application_id), payload, "recruiter", user.user_id)
+
+
+@router.delete("/{job_id}/applications/{application_id}/employment-end")
+def undo_employment_end(job_id: UUID, application_id: UUID, user: User = Depends(require_roles(UserRole.recruiter)), db: Session = Depends(get_db)) -> dict[str, bool]:
+    """Take back a departure the employer recorded by mistake."""
+    return remove_end(db, _job_application(db, user, job_id, application_id), "recruiter", user.user_id)
