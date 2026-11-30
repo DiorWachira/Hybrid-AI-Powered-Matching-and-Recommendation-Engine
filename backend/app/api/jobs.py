@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_roles
+from app.api.employment import endings_for
 from app.api.matches import latest_scores
 from app.core.hybrid_matcher import _artifact
 from app.core.overrides import FORWARD_STATUSES, OverrideCheck, audit_details, check_override, missing_reason
@@ -134,6 +135,7 @@ def list_applications(job_id: UUID, offset: int = Query(default=0, ge=0), limit:
     rows = db.execute(select(JobApplication, Candidate).join(Candidate, Candidate.candidate_id == JobApplication.candidate_id).where(JobApplication.job_id == job_id).order_by(JobApplication.created_at.desc(), JobApplication.application_id).offset(offset).limit(limit)).all()
     _, scores = latest_scores(db, job_id)
     threshold = _artifact()["decision_threshold"]
+    endings = endings_for(db, (application.application_id for application, _ in rows if application.status == "hired"))
     applicants = []
     for application, candidate in rows:
         match = scores.get(candidate.candidate_id)
@@ -144,6 +146,7 @@ def list_applications(job_id: UUID, offset: int = Query(default=0, ge=0), limit:
             final_score=score, hard_rule_passed=match.hard_rule_passed if match else None,
             rule_reasons=list((match.skill_gap_breakdown or {}).get("rule_reasons") or []) if match else [],
             recommended=bool(match.hard_rule_passed and (score or 0) >= threshold) if match else None,
+            employment_end=endings.get(application.application_id),
         ))
     return applicants
 

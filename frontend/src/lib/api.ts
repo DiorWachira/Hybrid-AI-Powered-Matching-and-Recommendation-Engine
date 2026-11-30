@@ -57,8 +57,11 @@ export type MfaSetup = { secret: string; otpauth_uri: string; qr_svg: string };
 export type ApplicationStatus = "submitted" | "reviewing" | "shortlisted" | "interviewed" | "rejected" | "hired" | "withdrawn";
 export type RecruiterStatus = "reviewing" | "shortlisted" | "interviewed" | "rejected" | "hired";
 export type Application = { application_id: string; candidate_id: string; job_id: string; status: ApplicationStatus; created_at: string; updated_at: string };
-export type Applicant = Application & { candidate_name: string; candidate_location: string | null; years_experience: number; skills: string[]; certifications: string[]; final_score: number | null; hard_rule_passed: boolean | null; rule_reasons: string[]; recommended: boolean | null };
-export type CandidateApplication = Application & { job_title: string; company_name: string; job_location: string | null; job_status: "open" | "closed" };
+export type EmploymentEndReason = "resigned" | "dismissed";
+/** Set on a hire that has since ended. Only the side that recorded it can take it back. */
+export type EmploymentEnd = { reason: EmploymentEndReason; last_day: string; recorded_by: "candidate" | "recruiter"; created_at: string };
+export type Applicant = Application & { candidate_name: string; candidate_location: string | null; years_experience: number; skills: string[]; certifications: string[]; final_score: number | null; hard_rule_passed: boolean | null; rule_reasons: string[]; recommended: boolean | null; employment_end?: EmploymentEnd | null };
+export type CandidateApplication = Application & { job_title: string; company_name: string; job_location: string | null; job_status: "open" | "closed"; employment_end?: EmploymentEnd | null };
 
 const jobPayload = (job: JobInput) => ({
   title: job.title, description: job.description, location: job.location || null,
@@ -115,14 +118,14 @@ export type MatchEvaluation = {
 
 export type HiringApplicant = {
   application_id: string; candidate_id: string; candidate_name: string; candidate_location: string | null; years_experience: number;
-  status: ApplicationStatus; final_score: number | null; hard_rule_passed: boolean | null; recommended: boolean | null; updated_at: string; rule_reasons: string[];
+  status: ApplicationStatus; final_score: number | null; hard_rule_passed: boolean | null; recommended: boolean | null; updated_at: string; rule_reasons: string[]; employment_end?: EmploymentEnd | null;
 };
 export type HiringFlow = { job_id: string; job_status: "open" | "closed"; evaluated_at: string | null; applicants: HiringApplicant[]; simulation: { ran_at: string; hired_name: string | null } | null };
 export type HiringSimulationStep = { stage: "selected" | "shortlisted" | "interviewed" | "hired" | "closed"; title: string; detail: string; candidates: string[] };
 export type HiringSimulation = { steps: HiringSimulationStep[]; real_applicants_left: number; flow: HiringFlow };
 export type FilledRole = {
   job_id: string; title: string; location: string | null; job_status: "open" | "closed"; posted_at: string | null; applicants_total: number;
-  hires: Array<{ application_id: string; candidate_name: string; final_score: number | null; hired_at: string; days_to_fill: number | null; simulated: boolean }>;
+  hires: Array<{ application_id: string; candidate_name: string; final_score: number | null; hired_at: string; days_to_fill: number | null; simulated: boolean; employment_end?: EmploymentEnd | null }>;
 };
 
 export type MatchGraph = {
@@ -386,6 +389,14 @@ export const api = {
   undoHiringSimulation: (jobId: string, token: string) =>
     request<HiringFlow>(`/jobs/${jobId}/hiring/simulate/undo`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }),
   filledRoles: (token: string) => request<FilledRole[]>("/jobs/mine/filled", { headers: { Authorization: `Bearer ${token}` } }),
+  endEmployment: (jobId: string, applicationId: string, reason: EmploymentEndReason, lastDay: string, token: string) =>
+    request<EmploymentEnd>(`/jobs/${jobId}/applications/${applicationId}/employment-end`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ reason, last_day: lastDay }) }),
+  undoEmploymentEnd: (jobId: string, applicationId: string, token: string) =>
+    request<{ removed: boolean }>(`/jobs/${jobId}/applications/${applicationId}/employment-end`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }),
+  endMyEmployment: (applicationId: string, reason: EmploymentEndReason, lastDay: string, token: string) =>
+    request<EmploymentEnd>(`/candidates/me/applications/${applicationId}/employment-end`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ reason, last_day: lastDay }) }),
+  undoMyEmploymentEnd: (applicationId: string, token: string) =>
+    request<{ removed: boolean }>(`/candidates/me/applications/${applicationId}/employment-end`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }),
   setAccountActive: (token: string, userId: string, isActive: boolean) =>
     request<AdminUser>(`/admin/users/${userId}`, {
       method: "PATCH", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ is_active: isActive }),

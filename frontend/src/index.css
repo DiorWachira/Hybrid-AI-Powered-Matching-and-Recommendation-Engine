@@ -242,6 +242,30 @@ button, a { transition: background-color .18s, color .18s, border-color .18s; }
 .workflow-status-label.hired { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid #596b47; border-radius: 999px; }
 .employment-badge { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; padding: 7px 13px; border: 1px solid #596b47; border-radius: 999px; background: #273124; color: #d8e6bc; font-size: 13px; }
 .employment-badge strong { color: var(--accent); }
+/* A hire that has ended: the badge's way out, the status beside each application, and the extra step on its progress line. */
+.employment-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 12px; }
+.employment-line .employment-badge { margin-top: 0; }
+.employment-line .text-button, .employment-state .text-button, .filled-hires .text-button { min-height: 32px; }
+.employment-state { display: grid; justify-items: start; gap: 10px; }
+.employment-state.is-left { gap: 4px; max-width: 300px; }
+.employment-state small, .employment-end-line { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.workflow-status-label.left { color: var(--muted); text-transform: none; }
+.application-progress li.is-left { color: var(--muted); }
+.application-progress li.is-left i { background: repeating-linear-gradient(90deg, #6f7a70 0 5px, transparent 5px 8px); }
+.end-choices { min-width: 0; margin: 18px 0 0; padding: 0; border: 0; }
+.end-choices legend { margin-bottom: 9px; padding: 0; color: #c4cdbf; font-size: 12px; }
+.end-choice-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.end-choice { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #43503e; border-radius: 6px; background: #1b221d; cursor: pointer; }
+.end-choice:has(input:checked) { border-color: var(--accent); background: #232c20; }
+.end-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.end-choice input { flex: none; width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--accent); }
+.end-choice strong { display: block; font-size: 13px; }
+.end-choice small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.employment-end-dialog { width: min(560px, calc(100vw - 32px)); }
+.employment-end-dialog h2 { display: flex; align-items: center; gap: 9px; font-size: 19px; }
+.employment-end-dialog h2 svg { flex: none; }
+.employment-end-dialog .workflow-actions { margin-top: 18px; }
+.employment-end-dialog input[type="date"] { color-scheme: dark; }
 .hire-decision { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px 18px; margin-bottom: 20px; border: 1px solid #596b47; border-radius: 6px; background: #273124; color: #d8e6bc; }
 .hire-decision > svg { color: var(--accent); flex-shrink: 0; }
 .hire-decision h3 { margin: 0 0 4px; font-size: 15px; }
@@ -1013,6 +1037,9 @@ main.route-status { min-height: 100dvh; }
 /* A rubber stamp, slightly off true: the one flourish a finished hire earns. */
 .hired-stamp { flex-shrink: 0; padding: 4px 8px; border: 2px solid var(--accent); border-radius: 3px; color: var(--accent); font: 700 10px var(--font-mono); letter-spacing: .1em; text-transform: uppercase; transform: rotate(-4deg); }
 .hired-stamp.is-simulated { border-color: var(--copper); color: var(--copper); }
+.hired-stamp.is-left { border-color: #6f7a70; color: var(--muted); transform: none; }
+.filled-hires li.has-left strong { color: var(--muted); }
+.filled-hires .text-button { flex-shrink: 0; margin-left: auto; }
 @media (max-width: 600px) {
   .hiring-flow-head, .hiring-panel, .hiring-empty, .simulation-replay { padding-inline: 16px; }
   .hiring-flow-head > button, .hiring-panel-controls > button { width: 100%; }

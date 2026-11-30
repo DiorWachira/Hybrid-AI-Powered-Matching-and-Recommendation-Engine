@@ -35,9 +35,15 @@ export function CandidatePage() {
   const [params, setParams] = useSearchParams();
   const tab = tabs.find((item) => item.id === params.get("view"))?.id ?? "for-you";
   const [profileDirty, setProfileDirty] = useState(false);
+  const tabBar = useRef<HTMLDivElement>(null);
   const setTab = (value: Tab) => {
-    if (tab === "profile" && value !== tab && profileDirty && !window.confirm("Discard unsaved profile changes?")) return;
+    if (tab === "profile" && value !== tab && profileDirty && !window.confirm("Discard unsaved profile changes?")) return false;
     setParams({ view: value });
+    return true;
+  };
+  // Shortcuts from the top of the page land on the list itself, not just on a tab below the fold.
+  const showApplications = () => {
+    if (setTab("applications")) tabBar.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
   };
   const needsDashboard = tab === "for-you";
   const loadedRevision = useRef(-1);
@@ -52,6 +58,8 @@ export function CandidatePage() {
   const [reload, setReload] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [employment, setEmployment] = useState<CandidateApplication[]>([]);
+  // Bumped when the candidate records leaving a job, so the badge follows without rescoring the dashboard.
+  const [employmentRevision, setEmploymentRevision] = useState(0);
   const [profile, setProfile] = useState<CandidateProfileInput | null>(null);
 
   useEffect(() => {
@@ -68,7 +76,7 @@ export function CandidatePage() {
     // The badge is a courtesy; a failed lookup simply leaves it hidden.
     if (token) void api.myEmployment(token).then((roles) => { if (active) setEmployment(roles); }).catch(() => undefined);
     return () => { active = false; };
-  }, [reload]);
+  }, [reload, employmentRevision]);
 
   useEffect(() => {
     if (!needsDashboard || loadedRevision.current === reload) return;
@@ -143,7 +151,7 @@ export function CandidatePage() {
 
   return (
     <main className="studio-page">
-      <div className="page-heading"><div><p className="eyebrow">Your next chapter</p><h1>Opportunity, with direction.</h1><p>A closer look at the roles that could come next.</p>{employment.length > 0 && <p className="employment-badge" role="status"><BadgeCheck size={16} aria-hidden="true" /><span><strong>Employed</strong> / {employment[0].job_title} at {employment[0].company_name}{employment.length > 1 ? ` and ${employment.length - 1} more` : ""}</span></p>}</div><button className="secondary-button" onClick={() => setTab("resume")}><UploadCloud size={16} />Update resume</button></div>
+      <div className="page-heading"><div><p className="eyebrow">Your next chapter</p><h1>Opportunity, with direction.</h1><p>A closer look at the roles that could come next.</p>{employment.length > 0 && <div className="employment-line"><p className="employment-badge" role="status"><BadgeCheck size={16} aria-hidden="true" /><span><strong>Employed</strong> / {employment[0].job_title} at {employment[0].company_name}{employment.length > 1 ? ` and ${employment.length - 1} more` : ""}</span></p><button type="button" className="text-button" onClick={showApplications}>Left this job? Update it<ArrowUpRight size={13} /></button></div>}</div><button className="secondary-button" onClick={() => setTab("resume")}><UploadCloud size={16} />Update resume</button></div>
       <section className="opportunity-banner" aria-label="Career workspace">
         <img src="/media/workspace.jpg" alt="A sunlit shared workspace with desks and greenery" width={1600} height={1068} decoding="async" />
         <div><span className="eyebrow">JobBridge / Discover</span><h2>Find your place.<br />Build what comes next.</h2><p>Your skills. A new perspective on opportunity.</p></div>
@@ -151,10 +159,10 @@ export function CandidatePage() {
       {needsDashboard && <div className="dashboard-stats is-actionable">
         <button type="button" onClick={() => setTab("all")}><span>Open roles</span><strong>{loading ? "..." : dashboard?.open_role_count ?? "—"}</strong><small>Browse all<ArrowUpRight size={12} /></small></button>
         <button type="button" onClick={() => setTab("history")}><span>Saved opportunities</span><strong>{loading ? "..." : saved ?? "—"}</strong><small>My activity<ArrowUpRight size={12} /></small></button>
-        <button type="button" onClick={() => setTab("applications")}><span>Interest registered</span><strong>{loading ? "..." : applied ?? "—"}</strong><small>Track applications<ArrowUpRight size={12} /></small></button>
+        <button type="button" onClick={showApplications}><span>Interest registered</span><strong>{loading ? "..." : applied ?? "—"}</strong><small>Track applications<ArrowUpRight size={12} /></small></button>
         <button type="button" className="profile-strength" onClick={() => setTab(nextStep?.tab ?? "profile")}><span>Profile strength</span><strong>{strength == null ? "—" : `${strength}%`}</strong><span className="meter" aria-hidden="true"><i style={{ width: `${strength ?? 0}%` }} /></span><small>{nextStep ? <>Next: {nextStep.label.toLowerCase()}<ArrowUpRight size={12} /></> : strength === 100 ? "Complete" : "Open profile"}</small></button>
       </div>}
-      <div className="tab-bar" role="tablist" aria-label="Candidate views">
+      <div className="tab-bar" role="tablist" aria-label="Candidate views" ref={tabBar}>
         {tabs.map(({ id, label, icon: Icon }, index) => <button key={id} role="tab" id={`tab-${id}`} tabIndex={tab === id ? 0 : -1} aria-selected={tab === id} aria-controls="candidate-panel" onClick={() => { setTab(id); setQuery(""); }} onKeyDown={(event) => {
           const nextIndex = event.key === "ArrowRight" ? (index + 1) % tabs.length : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
           if (nextIndex === null) return;
@@ -163,7 +171,7 @@ export function CandidatePage() {
         }}><Icon size={15} />{label}</button>)}
       </div>
       <div id="candidate-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-        {tab === "all" || tab === "history" ? <CandidateBrowser key={tab} activity={tab === "history"} revision={reload} onChanged={() => setReload((value) => value + 1)} /> : tab === "profile" ? <CandidateProfile onSaved={() => setReload((value) => value + 1)} onDirtyChange={setProfileDirty} /> : tab === "applications" ? <CandidateApplications /> : tab === "resume" ? <section className="resume-section">
+        {tab === "all" || tab === "history" ? <CandidateBrowser key={tab} activity={tab === "history"} revision={reload} onChanged={() => setReload((value) => value + 1)} /> : tab === "profile" ? <CandidateProfile onSaved={() => setReload((value) => value + 1)} onDirtyChange={setProfileDirty} /> : tab === "applications" ? <CandidateApplications onEmploymentChange={() => setEmploymentRevision((value) => value + 1)} /> : tab === "resume" ? <section className="resume-section">
           <h2 className="section-heading"><FileText size={19} />Your experience, in one place</h2>
           <input ref={input} type="file" accept=".pdf,.docx" aria-label="Select resume file" className="sr-only" disabled={uploading} onChange={(event) => selectFile(event.target.files?.[0])} />
           <button type="button" disabled={uploading} className="upload-zone" onClick={() => input.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (!uploading) selectFile(event.dataTransfer.files[0]); }}><UploadCloud size={32} /><strong>{file ? file.name : "Choose or drop your resume"}</strong><span>PDF or DOCX / up to 10 MB</span></button>

@@ -42,6 +42,8 @@ const eventDescriptions: Record<string, string> = {
   "ontology.relation_requested": "linked related skills",
   "ontology.relation_removed": "removed a related-skill link",
   "opportunity.unsaved": "removed a saved opportunity",
+  "employment.ended": "recorded that a job ended",
+  "employment.end_undone": "took back a record that a job ended",
   "profile.updated": "updated their profile",
   "resume.parsed": "uploaded a resume",
 };

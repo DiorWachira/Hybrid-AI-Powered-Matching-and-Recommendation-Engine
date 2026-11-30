@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, CircleAlert, FlaskConical, Play, RotateCcw, Trophy, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api, type HiringApplicant, type HiringFlow as Flow, type HiringSimulationStep, type RecruiterStatus } from "../lib/api";
+import { describeEnd } from "./EmploymentEndDialog";
 import { OverrideDialog, overrideFlags, type OverrideRequest } from "./OverrideDialog";
 
 /** Blind review shows a stable code instead of a name, the same code on every list. */
@@ -21,10 +22,13 @@ const STAGES: Array<{ key: Stage; label: string; status: string; caption: string
   { key: "filled", label: "Filled", status: "hired", caption: "hired" },
 ];
 
+/** Hired and still in the job. Someone who has since left no longer fills the role. */
+const isCurrentHire = (item: HiringApplicant) => item.status === "hired" && !item.employment_end;
+
 /** The furthest stage anyone has reached, so the panel always opens on the next thing to do. */
 export function currentStage(flow: Flow): Stage {
   const has = (status: string) => flow.applicants.some((item) => item.status === status);
-  return has("hired") ? "filled" : has("interviewed") ? "hire" : has("shortlisted") ? "interview" : has("reviewing") ? "shortlist" : "select";
+  return flow.applicants.some(isCurrentHire) ? "filled" : has("interviewed") ? "hire" : has("shortlisted") ? "interview" : has("reviewing") ? "shortlist" : "select";
 }
 
 /** What the step counters read part-way through a simulated run, so they tick along with the replay. */
@@ -54,12 +58,13 @@ export function HiringFlow({ jobId, flow, onFlow, topN, onTopN, blind = false }:
   const replaying = !!replay && replay.shown < replay.steps.length;
   const live = replay && replaying ? replayView(replay.steps, replay.shown, flow.applicants.length) : null;
   const stage = live?.stage ?? viewing ?? currentStage(flow);
-  const realCounts = useMemo(() => Object.fromEntries(STAGES.map((item) => [item.status, flow.applicants.filter((applicant) => applicant.status === item.status).length])), [flow]);
+  const realCounts = useMemo(() => Object.fromEntries(STAGES.map((item) => [item.status, flow.applicants.filter((applicant) => item.status === "hired" ? isCurrentHire(applicant) : applicant.status === item.status).length])), [flow]);
   const counts: Record<string, number> = live?.counts ?? realCounts;
   const pool = selectablePool(flow);
   const unscored = flow.applicants.filter((item) => item.final_score === null && item.status === "submitted").length;
   const ineligible = flow.applicants.filter((item) => item.status === "submitted" && item.hard_rule_passed === false).length;
-  const hired = flow.applicants.filter((item) => item.status === "hired");
+  const hired = flow.applicants.filter(isCurrentHire);
+  const departed = flow.applicants.filter((item) => item.status === "hired" && item.employment_end);
   const waiting = flow.applicants.filter((item) => ["submitted", "reviewing", "shortlisted", "interviewed"].includes(item.status)).length;
   const canSimulate = !!flow.evaluated_at && flow.job_status === "open" && !hired.length && flow.applicants.some((item) => item.hard_rule_passed && item.final_score !== null && ["submitted", "reviewing", "shortlisted", "interviewed"].includes(item.status));
 
@@ -125,6 +130,7 @@ export function HiringFlow({ jobId, flow, onFlow, topN, onTopN, blind = false }:
       </button>
     </li>)}</ol>
     {error && <p className="notice error" role="alert"><CircleAlert size={18} />{error}</p>}
+    {!replaying && departed.length > 0 && <p className="hiring-note hiring-departed">{departed.map((person) => `${nameOf(person)} left this role: ${describeEnd(person.employment_end!, "recruiter")}.`).join(" ")}{hired.length ? "" : flow.job_status === "closed" ? " Nobody holds it now. Reopen the posting from Filled roles to hire again." : " Nobody holds it now."}</p>}
     {!replaying && <>
       {!flow.evaluated_at ? <p className="hiring-empty">Evaluate candidates first. The match scores decide who moves on.</p>
         : !flow.applicants.length ? <p className="hiring-empty"><Users size={17} />Nobody has applied to this role yet. The ranking below shows who could fit.</p>

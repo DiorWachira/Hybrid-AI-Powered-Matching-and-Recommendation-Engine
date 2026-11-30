@@ -2,7 +2,7 @@ import os
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 from unittest.mock import Mock
 
@@ -638,3 +638,91 @@ def test_hiring_flow_simulation_undo_and_filled_roles(migrated_database):
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous)
+
+
+def test_candidate_and_recruiter_record_the_end_of_a_hire(migrated_database):
+    engine, _ = migrated_database
+
+    def database_dependency():
+        with Session(engine) as database:
+            yield database
+
+    recruiter_id, candidate_user_id, other_user_id, job_id = uuid4(), uuid4(), uuid4(), uuid4()
+    with Session(engine) as database:
+        database.add_all([
+            User(user_id=recruiter_id, email="end-recruiter@example.org", password_hash="x", role=UserRole.recruiter),
+            User(user_id=candidate_user_id, email="end-candidate@example.org", password_hash="x", role=UserRole.candidate),
+            User(user_id=other_user_id, email="end-other@example.org", password_hash="x", role=UserRole.candidate),
+        ])
+        database.flush()
+        employer = Employer(user_id=recruiter_id, company_name="Ending Ltd")
+        candidate = Candidate(user_id=candidate_user_id, full_name="Leaver", years_experience=3)
+        database.add_all([employer, candidate, Candidate(user_id=other_user_id, full_name="Someone Else", years_experience=1)])
+        database.flush()
+        database.add(JobPosting(job_id=job_id, employer_id=employer.employer_id, title="Platform Engineer", description="Run the platform", required_experience_years=1, posted_at=datetime.now(UTC) - timedelta(days=20)))
+        database.flush()
+        hire = JobApplication(candidate_id=candidate.candidate_id, job_id=job_id, status="hired")
+        database.add(hire)
+        database.commit()
+        application_id, hired_at = hire.application_id, hire.updated_at
+
+    candidate_headers = {"Authorization": "Bearer " + create_access_token(candidate_user_id, "candidate")}
+    other_headers = {"Authorization": "Bearer " + create_access_token(other_user_id, "candidate")}
+    recruiter_headers = {"Authorization": "Bearer " + create_access_token(recruiter_id, "recruiter")}
+    mine = f"/api/candidates/me/applications/{application_id}/employment-end"
+    theirs = f"/api/jobs/{job_id}/applications/{application_id}/employment-end"
+    today = date.today().isoformat()
+    previous = app.dependency_overrides.copy()
+    app.dependency_overrides[get_db] = database_dependency
+    try:
+        with TestClient(app) as client:
+            def employment():
+                return client.get("/api/candidates/me/employment", headers=candidate_headers).json()
+
+            def my_application():
+                return client.get("/api/candidates/me/applications", headers=candidate_headers).json()[0]
+
+            assert [item["job_title"] for item in employment()] == ["Platform Engineer"]
+            assert my_application()["employment_end"] is None
+            assert client.post(mine, headers=other_headers, json={"reason": "resigned", "last_day": today}).status_code == 404
+
+            # The candidate resigns: the badge goes, the application and the recruiter's views say so.
+            resigned = client.post(mine, headers=candidate_headers, json={"reason": "resigned", "last_day": today})
+            assert resigned.status_code == 200 and resigned.json()["recorded_by"] == "candidate"
+            assert employment() == []
+            assert my_application()["status"] == "hired" and my_application()["employment_end"]["reason"] == "resigned"
+            filled = client.get("/api/jobs/mine/filled", headers=recruiter_headers).json()
+            assert filled[0]["hires"][0]["employment_end"]["reason"] == "resigned"
+            flow = client.get(f"/api/jobs/{job_id}/hiring", headers=recruiter_headers).json()
+            assert flow["applicants"][0]["employment_end"]["recorded_by"] == "candidate"
+            applicants = client.get(f"/api/jobs/{job_id}/applications", headers=recruiter_headers).json()
+            assert applicants[0]["employment_end"]["last_day"] == today
+            # Nobody holds the role now, so it cannot be completed as filled.
+            assert client.post(f"/api/jobs/{job_id}/hiring/complete", headers=recruiter_headers, json={"close_posting": True}).status_code == 409
+
+            # Only the side that recorded it can take it back, and it cannot be recorded twice.
+            assert client.delete(theirs, headers=recruiter_headers).status_code == 409
+            assert client.post(theirs, headers=recruiter_headers, json={"reason": "dismissed", "last_day": today}).status_code == 409
+            assert client.delete(mine, headers=candidate_headers).json() == {"removed": True}
+            assert len(employment()) == 1
+
+            # The employer lets them go: the candidate sees it but cannot erase it.
+            dismissed = client.post(theirs, headers=recruiter_headers, json={"reason": "dismissed", "last_day": today})
+            assert dismissed.status_code == 200 and dismissed.json()["recorded_by"] == "recruiter"
+            assert my_application()["employment_end"]["reason"] == "dismissed"
+            assert client.delete(mine, headers=candidate_headers).status_code == 409
+            assert employment() == []
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
+
+    with Session(engine) as database:
+        # Hire history is untouched: still a hire, on the same date.
+        assert database.get(JobApplication, application_id).updated_at == hired_at
+        actions = database.scalars(text("SELECT action FROM audit_events WHERE resource_id = :id ORDER BY created_at"), {"id": application_id}).all()
+        assert actions == ["employment.ended", "employment.end_undone", "employment.ended"]
+        with pytest.raises(IntegrityError):
+            database.execute(text("UPDATE employment_endings SET reason = 'retired' WHERE application_id = :id"), {"id": application_id})
+        database.rollback()
+        database.execute(text("DELETE FROM job_postings WHERE job_id = :id"), {"id": job_id})
+        assert database.scalar(text("SELECT count(*) FROM employment_endings")) == 0

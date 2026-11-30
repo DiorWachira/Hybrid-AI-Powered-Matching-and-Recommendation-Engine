@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Computed, DateTime, Enum, Float, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Computed, Date, DateTime, Enum, Float, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -221,6 +221,23 @@ class HiringSimulation(Base):
     previous_job_status: Mapped[str] = mapped_column(String(16), nullable=False)
     # {application id: {"from": status before the run, "to": status it set}}
     previous_statuses: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False)
+
+
+class EmploymentEnding(Base):
+    """A hire that has since ended. The application keeps its hired status, so hire history and dates stay as they were."""
+    __tablename__ = "employment_endings"
+    __table_args__ = (
+        CheckConstraint("reason IN ('resigned', 'dismissed')", name="ck_employment_end_reason"),
+        CheckConstraint("recorded_by IN ('candidate', 'recruiter')", name="ck_employment_end_recorder"),
+    )
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("job_applications.application_id", ondelete="CASCADE"), primary_key=True)
+    last_day: Mapped[date] = mapped_column(Date, nullable=False)
+    reason: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Which side recorded it; only that side may take it back.
+    recorded_by: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("users.user_id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"), nullable=False)
 
 
